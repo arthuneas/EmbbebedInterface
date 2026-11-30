@@ -1,46 +1,47 @@
-import pyaudio
-import wave
-import os
+"""Utilitário de captura local de áudio via microfone (PyAudio)."""
 
-FORMAT = pyaudio.paInt16 # formato do audio de 16 bits
-CHANNELS = 1 # audio mono, se fosse estéreo seria 2
-RATE = 44100 # taxa de amostragem, ou seja, quantidade de frames por segundo
-CHUNK = 1024 # tamanho do buffer, ou seja, quantidade de frames por buffer
-RECORD_SECONDS = 3 # tempo de gravação em segundos
-WAVE_OUTPUT_FILENAME = "audio.wav" # nome do arquivo de áudio
+from __future__ import annotations
 
-p = pyaudio.PyAudio() #declaração da classe PyAudio
+import argparse
+import sys
+from pathlib import Path
 
-os.system('clear') # limpa a tela
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-print("\n[Recording]\n") # inicio da gravação
+from pipeline.audio import record_audio_to_file
+from pipeline.config import PipelineConfig
 
-# abre a porta de áudio para gravar
-stream = p.open(format=FORMAT, 
-    channels=CHANNELS, 
-    rate=RATE, 
-    input=True, 
-    frames_per_buffer=CHUNK
-)
 
-# armazenando os frames de audio
-frames = []
+def main() -> None:
+    config = PipelineConfig()
+    parser = argparse.ArgumentParser(description="Grava áudio do microfone em WAV 16 kHz mono.")
+    parser.add_argument(
+        "-d",
+        "--duration",
+        type=float,
+        default=config.record_seconds,
+        help=f"Duração da gravação em segundos (padrão: {config.record_seconds}).",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=config.input_wav_path,
+        help=f"Caminho do arquivo WAV de saída (padrão: {config.input_wav_path}).",
+    )
+    args = parser.parse_args()
 
-for i in range(0, int(RATE / CHUNK) * RECORD_SECONDS):
-    data = stream.read(CHUNK)
-    frames.append(data)
+    print(f"[GRAVANDO POR {args.duration:.1f}s a {config.input_sample_rate} Hz... Fale agora!]")
+    record_audio_to_file(
+        output_path=args.output,
+        duration_seconds=args.duration,
+        sample_rate=config.input_sample_rate,
+        channels=config.input_channels,
+        chunk_size=config.chunk_size,
+    )
+    print(f"[Áudio salvo em]: {args.output}")
 
-print("\n[Finished]\n")
 
-stream.stop_stream() # fecha os canais de audio
-stream.close() # fecha o stream
-p.terminate() # encerra a classe PyAudio
-
-waveFile = wave.open(WAVE_OUTPUT_FILENAME, 'wb') # abre o arquivo em modo de escrita
-waveFile.setnchannels(CHANNELS) # define a quantidade de canais
-waveFile.setsampwidth(p.get_sample_size(FORMAT)) # define o formato do audio
-waveFile.setframerate(RATE) # define a taxa de amostragem
-waveFile.writeframes(b''.join(frames)) # escreve os frames de audio no arquivo
-waveFile.close() # fecha o arquivo
-
-print(f"\nAudio salvo como {WAVE_OUTPUT_FILENAME}") # mostra o nome do arquivo
+if __name__ == "__main__":
+    main()

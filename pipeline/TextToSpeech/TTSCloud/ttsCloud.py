@@ -1,104 +1,137 @@
+"""Motor de síntese neural em nuvem via Microsoft Edge-TTS + PyAV em memória RAM."""
+
+from __future__ import annotations
+
+import argparse
 import asyncio
-# pyrefly: ignore [missing-import]
-import edge_tts
-import subprocess
-import os
-import time
-# pyrefly: ignore[missing-import]
-import av
 import io
+import sys
+import time
+from pathlib import Path
+from typing import Any
 
-os.system('clear')  
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-VOZ = "en-US-AndrewMultilingualNeural" #voz feminina amigavel
-SAMPLE_RATE = 24000  #taxa de amostragem
+import edge_tts
 
-
-resposta = "Oi! Eu sou o robô assistente, e estou muito feliz em poder ajudar você a resolver esse problema!"
-
-
-saida = os.path.join(os.path.dirname(__file__), "respostaTTS.wav")
-
-
-def convert_mp3_to_wav(mp3_bytes_io, caminho_wav_saida):
-    """
-    Pega os bytes que estão na memória RAM e grava direto em WAV PCM 16-bit 24kHz.
-    (Mesmo formato que enviaremos via Wi-Fi para o ESP32 no Mês 3).
-    """
-    inp = av.open(mp3_bytes_io, format='mp3')
-    out = av.open(caminho_wav_saida, 'w', format='wav')
-    stream = out.add_stream('pcm_s16le', rate=SAMPLE_RATE, layout='mono')
-    
-    for frame in inp.decode(audio=0):
-        frame.pts = None
-        for packet in stream.encode(frame):
-            out.mux(packet)
-            
-    for packet in stream.encode():
-        out.mux(packet)
-        
-    out.close()
-    inp.close()
+from pipeline.audio import (
+    mp3_bytes_to_wav_bytes,
+    play_wav_bytes,
+    sanitize_for_tts,
+    save_wav_bytes,
+)
+from pipeline.config import PipelineConfig
+from pipeline.TextToSpeech.base import TTSProvider, TTSResult
 
 
+class EdgeTTSProvider(TTSProvider):
+    """Sintetiza fala assíncrona via Edge-TTS e transcodifica em RAM para WAV PCM 24 kHz."""
 
-async def gerar_voz():
-    print("[STARTING EDGE TTS...]")
-    
-    inicio = time.time()
+    name = "edge-tts"
 
-    comunicador = edge_tts.Communicate(
-        text = resposta,
-        voice = VOZ,
-        rate = "+15%",
-        pitch = "+10Hz"
+    def __init__(
+        self,
+        voice: str = "pt-BR-AntonioNeural",
+        rate: str = "+15%",
+        pitch: str = "+10Hz",
+        sample_rate: int = 24000,
+        communicate_factory: Any | None = None,
+    ) -> None:
+        self.voice = voice
+        self.rate = rate
+        self.pitch = pitch
+        self.sample_rate = sample_rate
+        self._communicate_factory = communicate_factory or edge_tts.Communicate
+
+    @classmethod
+    def from_config(cls, config: PipelineConfig) -> "EdgeTTSProvider":
+        return cls(
+            voice=config.edge_voice,
+            rate=config.edge_rate,
+            pitch=config.edge_pitch,
+            sample_rate=config.output_sample_rate,
+        )
+
+    async def synthesize(self, text: str) -> TTSResult:
+        clean_text = sanitize_for_tts(text)
+        if not clean_text:
+            raise ValueError("Texto vazio após sanitização para Edge-TTS.")
+
+        start = time.perf_counter()
+        communicator = self._communicate_factory(
+            text=clean_text,
+            voice=self.voice,
+            rate=self.rate,
+            pitch=self.pitch,
+        )
+
+        mp3_buffer = io.BytesIO()
+        async for chunk in communicator.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                mp3_buffer.write(chunk["data"])
+
+        if mp3_buffer.tell() == 0:
+            raise RuntimeError("Edge-TTS não retornou nenhum chunk de áudio.")
+
+        wav_bytes = await asyncio.to_thread(
+            mp3_bytes_to_wav_bytes,
+            mp3_buffer,
+            self.sample_rate,
+        )
+        elapsed = time.perf_counter() - start
+
+        return TTSResult(
+            wav_bytes=wav_bytes,
+            provider=self.name,
+            voice=self.voice,
+            sample_rate=self.sample_rate,
+            sanitized_text=clean_text,
+            elapsed_seconds=elapsed,
+        )
+
+
+async def _run_cli(text: str, voice: str, output: Path | None, play: bool) -> None:
+    provider = EdgeTTSProvider(voice=voice)
+    result = await provider.synthesize(text)
+    if output is not None:
+        save_wav_bytes(result.wav_bytes, output)
+        print(f"[Áudio salvo em]: {output}")
+    print(f"[Edge-TTS ({result.voice})]: {result.elapsed_seconds:.2f}s ({len(result.wav_bytes)} bytes)")
+    if play:
+        await asyncio.to_thread(play_wav_bytes, result.wav_bytes)
+
+
+def main() -> None:
+    config = PipelineConfig()
+    parser = argparse.ArgumentParser(description="Sintetiza texto em WAV PCM 24 kHz via Edge-TTS.")
+    parser.add_argument(
+        "text",
+        nargs="?",
+        default="Oi! Eu sou o robô assistente, e estou muito feliz em poder ajudar você!",
+        help="Texto para sintetizar.",
     )
-
-    # recebe bytes na ram e salva em .wav em tempo real
-    # arquivo invisível de buffer na própria ram
-    MP3buffer = io.BytesIO()
-
-    print("[GENERATING AUDIO...]")
-
-    # recebe os chunks de dados da internet em tempo real
-    async for chunk in comunicador.stream():
-        if chunk["type"] == "audio":
-            MP3buffer.write(chunk["data"]) #coloca os chunks em MP3buffer
-
-    #volta para o início do arquivo virtual na memória
-    MP3buffer.seek(0) 
-    #converte o arquivo virtual de MP3 para WAV
-    convert_mp3_to_wav(MP3buffer, saida)
-
-    fim = time.time()
-
-    print(f"[Áudio salvo em]: {saida}")
-    print(f"[Tempo de síntese]: {fim - inicio:.2f} segundos")
-
-    if os.path.exists(saida):
-        subprocess.run(["afplay", saida])
+    parser.add_argument("--voice", default=config.edge_voice, help=f"Voz neural (padrão: {config.edge_voice}).")
+    parser.add_argument("-o", "--output", type=Path, default=None, help="Arquivo WAV opcional para salvar.")
+    parser.add_argument("--no-play", action="store_true", help="Não reproduz o áudio após gerar.")
+    args = parser.parse_args()
+    asyncio.run(_run_cli(args.text, voice=args.voice, output=args.output, play=not args.no_play))
 
 
-asyncio.run(gerar_voz())
-
+if __name__ == "__main__":
+    main()
 
 # ==============================================================================
-# OPÇÕES DE VOZES NEURAIS (MICROSOFT EDGE TTS)
+# OPÇÕES DE VOZES NEURAIS (MICROSOFT EDGE-TTS)
 # ==============================================================================
 # --- Vozes Nativas Brasileiras (pt-BR) ---
-# "pt-BR-FranciscaNeural"           -> Feminina: calorosa, natural, amigável e expressiva (Padrão)
-# "pt-BR-ThalitaMultilingualNeural" -> Feminina: jovem, dinâmica, alegre e descontraída
-# "pt-BR-AntonioNeural"             -> Masculina: madura, natural, firme e simpática
+# "pt-BR-AntonioNeural"             -> Masculina: natural, firme e simpática (Padrão)
+# "pt-BR-FranciscaNeural"           -> Feminina: calorosa, natural e expressiva
+# "pt-BR-ThalitaMultilingualNeural" -> Feminina: jovem, dinâmica e alegre
 #
-# --- Vozes Multilíngues de Nova Geração (Falam PT-BR perfeitamente) ---
-# "en-US-AvaMultilingualNeural"     -> Feminina: moderna, tom brilhante e animado
-# "en-US-EmmaMultilingualNeural"    -> Feminina: suave, amigável e acolhedora
-# "en-US-AndrewMultilingualNeural"  -> Masculina: jovem, expressiva e entusiasmada
+# --- Vozes Multilíngues (falam PT-BR com naturalidade) ---
+# "en-US-AndrewMultilingualNeural"  -> Masculina: jovem e expressiva
 # "en-US-BrianMultilingualNeural"   -> Masculina: calorosa e agradável
-# "en-AU-WilliamMultilingualNeural" -> Multilíngue: descontraído, natural e expressivo
-#
-# --- Dicas de Personalização no Communicate() ---
-# rate="+15%"   -> Aumenta a velocidade (deixa a fala mais ágil e animada)
-# pitch="+5Hz"  -> Eleva o tom (deixa a voz ligeiramente mais meiga/jovem)
+# "en-US-AvaMultilingualNeural"     -> Feminina: moderna e animada
+# "en-US-EmmaMultilingualNeural"    -> Feminina: suave e acolhedora
 # ==============================================================================
-

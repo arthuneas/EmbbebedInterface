@@ -1,81 +1,128 @@
+"""Provedor de LLM em nuvem via Groq Cloud (AsyncGroq sobre aceleradores LPU)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
 import time
-import os
-# pyrefly: ignore [missing-import]
-from groq import Groq
-# pyrefly: ignore [missing-import]
-from ddgs import DDGS
-# pyrefly: ignore [missing-import]
-from dotenv import load_dotenv
-load_dotenv()
+from pathlib import Path
+from typing import Any
 
-API_KEY = os.environ.get("GROQ_API_KEY")
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-client = Groq(api_key = API_KEY)
+from groq import AsyncGroq
 
-os.system('clear')
-
-prompt = 'me fale sobre o capítulo 2 de deltarune'
-
-# calculando todo o tempo de rota.
-start = time.time()
+from pipeline.config import DEFAULT_SYSTEM_PROMPT, PipelineConfig, require_env
+from pipeline.LLM.base import LLMProvider, LLMResponse, build_user_message
+from pipeline.LLM.web_search import WebSearcher
 
 
-# Busca na internet para atualização de respostas
-print("[Searching On Internet...]")
+class GroqLLM(LLMProvider):
+    """Cliente assíncrono para inferência de baixa latência na Groq Cloud."""
 
-resultados = ""
+    name = "groq"
 
-try: 
-    with DDGS() as ddgs:
-        # 1ª Economia: Pegar apenas os 2 primeiros links em vez de 3
-        results = ddgs.text(prompt, max_results=2)
-        for r in results:
-            resultados += r['body'] + " "
-            
-        # 2ª Economia (A mais importante): Limitar o texto a 400 caracteres
-        # Isso garante que não vai estourar os tokens de Input.
-        resultados = resultados[:600]
-except Exception as e:
-    print(f"[Erro na busca, respondendo offline]: {e}")
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str = "qwen/qwen3.8-27b",
+        max_tokens: int = 90,
+        temperature: float = 0.5,
+        timeout_seconds: float = 15.0,
+        reasoning_effort: str | None = "none",
+        system_prompt: str = DEFAULT_SYSTEM_PROMPT,
+        client: Any | None = None,
+    ) -> None:
+        self.model = model
+        self.max_tokens = max_tokens
+        self.temperature = temperature
+        self.timeout_seconds = timeout_seconds
+        self.reasoning_effort = reasoning_effort
+        self.system_prompt = system_prompt
+        if client is not None:
+            self._client = client
+        else:
+            resolved_key = api_key or require_env("GROQ_API_KEY")
+            self._client = AsyncGroq(api_key=resolved_key, timeout=timeout_seconds)
+
+    @classmethod
+    def from_config(cls, config: PipelineConfig) -> "GroqLLM":
+        return cls(
+            model=config.groq_model,
+            max_tokens=config.llm_max_tokens,
+            temperature=config.llm_temperature,
+            timeout_seconds=config.llm_timeout_seconds,
+            reasoning_effort=config.groq_reasoning_effort,
+            system_prompt=config.system_prompt,
+        )
+
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        web_context: str = "",
+        system_prompt: str | None = None,
+    ) -> LLMResponse:
+        messages = [
+            {"role": "system", "content": system_prompt or self.system_prompt},
+            {"role": "user", "content": build_user_message(prompt, web_context)},
+        ]
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "max_tokens": self.max_tokens,
+            "temperature": self.temperature,
+        }
+        if self.reasoning_effort is not None:
+            kwargs["reasoning_effort"] = self.reasoning_effort
+
+        start = time.perf_counter()
+        response = await self._client.chat.completions.create(**kwargs)
+        elapsed = time.perf_counter() - start
+
+        choices = getattr(response, "choices", None) or []
+        content = (choices[0].message.content or "").strip() if choices else ""
+        if not content:
+            raise RuntimeError("API Groq retornou resposta vazia.")
+
+        return LLMResponse(
+            text=content,
+            provider=self.name,
+            model=self.model,
+            elapsed_seconds=elapsed,
+        )
 
 
+async def _run_cli(prompt: str, use_web: bool) -> None:
+    config = PipelineConfig()
+    web_context = ""
+    if use_web:
+        searcher = WebSearcher.from_config(config)
+        search_res = await searcher.search_async(prompt)
+        web_context = search_res.context
+        print(f"[Busca Web]: {search_res.elapsed_seconds:.2f}s ({len(web_context)} chars)")
 
-# Injetando a pesquisa de atualização na LLM
-
-#concatenando o prompt com a pesquisa na internet
-contexto = f"Aqui estão informações atualizadas da internet:\n{resultados}\n\nAgora responda de forma natural à seguinte pergunta do usuário: {prompt}"
-
-
-
-mensagens = [
-    {
-        "role": "system",
-        "content": "Você é um robô amigável. Responda sempre usando a informação da internet enviada. Se a informação estiver incompleta ou não tiver a data exata, seja sincero e diga isso de forma simpática. Máximo de 4 frases curtas. IMPORTANTE: É PROIBIDO usar emojis ou caracteres especiais, gere apenas texto puro."
-    },
-    
-    {
-        "role": "user", 
-        "content": contexto
-    }
-]
+    llm = GroqLLM.from_config(config)
+    res = await llm.generate(prompt, web_context=web_context)
+    print(f"[Groq ({res.model})]: {res.elapsed_seconds:.2f}s")
+    print(f"[Resposta]: {res.text}")
 
 
-# finalmente, o envio do prompt até a LLM
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Testa inferência via Groq Cloud.")
+    parser.add_argument(
+        "prompt",
+        nargs="?",
+        default="Me fale sobre o capítulo 2 de Deltarune",
+        help="Pergunta para enviar ao modelo.",
+    )
+    parser.add_argument("--no-web", action="store_true", help="Desativa busca DDGS.")
+    args = parser.parse_args()
+    asyncio.run(_run_cli(args.prompt, use_web=not args.no_web))
 
 
-print("[Sending to Groq...]")
-
-
-response = client.chat.completions.create(
-    model = "qwen/qwen3.8-27b",
-    messages = mensagens,
-    max_tokens = 999
-)
-
-end = time.time()
-
-resposta = response.choices[0].message.content
-
-#tempo de processamento do LLM
-print(f"[Groq Processing Time]: {end - start:.2f} seconds")
-print(f"\n[Groq Response]: {resposta}")
+if __name__ == "__main__":
+    main()

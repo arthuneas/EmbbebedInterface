@@ -216,4 +216,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
-.env
+
+# macOS
+.DS_Store
+
+# Áudios temporários de execução/teste e logs de métricas
+*.wav
+*.mp3
+logs/
+
+# arquivos de documentação
+
+Relatório_de_PIBITI/
+Guia_Codigo_End2End_e_Refatoracao.pdf

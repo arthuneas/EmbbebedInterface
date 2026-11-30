@@ -1,69 +1,135 @@
-# pyrefly: ignore [missing-import]
-from kokoro import KPipeline
+"""Motor de síntese neural 100% offline via Kokoro TTS (com concatenação segura)."""
 
-# pyrefly: ignore [missing-import]
-import soundfile as sf
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
 import time
-import os
-import subprocess
+from pathlib import Path
+from typing import Any
 
-os.system('clear')  
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-#configuração do kokoro tts
-VOZ = 'pm_alex' #voz feminina amigavel
-SAMPLE_RATE = 24000  #taxa de amostragem
+import numpy as np
 
-print("[INICIALIZING KOKORO TTS...]\n")
-
-#criação do pipeline do kokoro tts
-pipe = KPipeline(lang_code = "pt-br")
-
-print(f"[KOKORO TTS Inicializado]")
-
-resposta = "oi! eu sou a sophia!, e estou muito feliz em poder ajudar você a resolver esse problema!"
-
-saida = os.path.join(os.path.dirname(__file__), "respostaTTS.wav")
-
-print("\n[GENERATING AUDIO...]")
-
-inicio = time.time()
-
-gerador = pipe(resposta, voice = VOZ, speed = 1.1)
+from pipeline.audio import (
+    float_audio_to_wav_bytes,
+    play_wav_bytes,
+    sanitize_for_tts,
+    save_wav_bytes,
+)
+from pipeline.config import PipelineConfig
+from pipeline.TextToSpeech.base import TTSProvider, TTSResult
 
 
-for i, (grafema, fonema, audio) in enumerate(gerador):
-    sf.write(saida, audio, SAMPLE_RATE)
+class KokoroTTSProvider(TTSProvider):
+    """Sintetiza voz offline com Kokoro concatenando todos os segmentos sem sobrescrita."""
+
+    name = "kokoro"
+
+    def __init__(
+        self,
+        voice: str = "pm_alex",
+        lang_code: str = "pt-br",
+        speed: float = 1.1,
+        sample_rate: int = 24000,
+        pipeline_instance: Any | None = None,
+    ) -> None:
+        self.voice = voice
+        self.lang_code = lang_code
+        self.speed = speed
+        self.sample_rate = sample_rate
+
+        if pipeline_instance is not None:
+            self._pipe = pipeline_instance
+        else:
+            try:
+                from kokoro import KPipeline
+            except ImportError as exc:
+                raise ImportError(
+                    "Dependência opcional 'kokoro' não instalada no .venv. "
+                    "Instale com: pip install kokoro soundfile"
+                ) from exc
+            self._pipe = KPipeline(lang_code=lang_code)
+
+    @classmethod
+    def from_config(cls, config: PipelineConfig) -> "KokoroTTSProvider":
+        return cls(
+            voice=config.kokoro_voice,
+            speed=config.kokoro_speed,
+            sample_rate=config.output_sample_rate,
+        )
+
+    def _synthesize_sync(self, clean_text: str) -> bytes:
+        generator = self._pipe(clean_text, voice=self.voice, speed=self.speed)
+        audio_chunks: list[np.ndarray] = []
+
+        for _graphemes, _phonemes, chunk_audio in generator:
+            arr = np.asarray(chunk_audio, dtype=np.float32).reshape(-1)
+            if arr.size > 0:
+                audio_chunks.append(arr)
+
+        if not audio_chunks:
+            raise RuntimeError("Kokoro TTS não gerou nenhum segmento de áudio.")
+
+        full_audio = np.concatenate(audio_chunks)
+        return float_audio_to_wav_bytes(full_audio, sample_rate=self.sample_rate)
+
+    async def synthesize(self, text: str) -> TTSResult:
+        clean_text = sanitize_for_tts(text)
+        if not clean_text:
+            raise ValueError("Texto vazio após sanitização para Kokoro TTS.")
+
+        start = time.perf_counter()
+        wav_bytes = await asyncio.to_thread(self._synthesize_sync, clean_text)
+        elapsed = time.perf_counter() - start
+
+        return TTSResult(
+            wav_bytes=wav_bytes,
+            provider=self.name,
+            voice=self.voice,
+            sample_rate=self.sample_rate,
+            sanitized_text=clean_text,
+            elapsed_seconds=elapsed,
+        )
 
 
-fim = time.time()
+async def _run_cli(text: str, voice: str, output: Path | None, play: bool) -> None:
+    provider = KokoroTTSProvider(voice=voice)
+    result = await provider.synthesize(text)
+    if output is not None:
+        save_wav_bytes(result.wav_bytes, output)
+        print(f"[Áudio salvo em]: {output}")
+    print(f"[Kokoro ({result.voice})]: {result.elapsed_seconds:.2f}s ({len(result.wav_bytes)} bytes)")
+    if play:
+        await asyncio.to_thread(play_wav_bytes, result.wav_bytes)
 
-print(f"\n[Áudio salvo em]: {saida}")
-print(f"[Tempo de síntese]: {fim - inicio:.2f} segundos")
+
+def main() -> None:
+    config = PipelineConfig()
+    parser = argparse.ArgumentParser(description="Sintetiza texto offline em WAV 24 kHz via Kokoro.")
+    parser.add_argument(
+        "text",
+        nargs="?",
+        default="Oi! Eu sou o robô assistente, e estou muito feliz em poder ajudar você!",
+        help="Texto para sintetizar.",
+    )
+    parser.add_argument("--voice", default=config.kokoro_voice, help=f"Voz Kokoro (padrão: {config.kokoro_voice}).")
+    parser.add_argument("-o", "--output", type=Path, default=None, help="Arquivo WAV opcional para salvar.")
+    parser.add_argument("--no-play", action="store_true", help="Não reproduz o áudio após gerar.")
+    args = parser.parse_args()
+    asyncio.run(_run_cli(args.text, voice=args.voice, output=args.output, play=not args.no_play))
 
 
-# reproduz o audio no macOS
-if os.path.exists(saida):
-    subprocess.run(["afplay", saida], check=True)
-    
-
-
+if __name__ == "__main__":
+    main()
 
 # ==============================================================================
-# OPÇÕES DE VOZES (KOKORO TTS)
+# OPÇÕES DE VOZES (KOKORO TTS — PT-BR)
 # ==============================================================================
-# --- Vozes Femininas Mais Animadas e Expressivas ---
-# 'af_bella'   -> Muito animada, expressiva e alegre (ótima para robôs infantis)
-# 'af_heart'   -> Doce, calorosa, natural e carismática (favorita da comunidade)
-# 'af_sky'     -> Jovem, dinâmica e descontraída
-# 'af_sarah'   -> Entusiasmada, clara e profissional
-#
-# --- Vozes com Sotaque Nativo PT-BR ---
-# 'pf_dora'    -> Voz feminina calma e amigável
-# 'pm_alex'    -> Voz masculina jovem e natural
-# 'pm_santa'   -> Voz masculina profunda e animada
-#
-# --- Vozes Masculinas Expressivas ---
-# 'am_puck'    -> Animado, tom travesso e enérgico
-# 'am_fenrir'  -> Enérgica e marcante
+# 'pm_alex'  -> Masculina jovem e natural (Padrão)
+# 'pf_dora'  -> Feminina calma e amigável
+# 'pm_santa' -> Masculina profunda e animada
 # ==============================================================================
-

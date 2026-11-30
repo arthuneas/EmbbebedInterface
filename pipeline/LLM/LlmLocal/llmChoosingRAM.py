@@ -1,76 +1,81 @@
-# pyrefly: ignore [missing-import]
-import ollama
-import psutil
-import time
-import os
+"""Seleção dinâmica de modelo Ollama conforme a memória RAM disponível."""
 
-def choose_download_model():
-    print("\n[MODEL CHOOSING]\n")
+from __future__ import annotations
 
-    # pega a memória RAM disponivel no sistema em GB
-    ram = psutil.virtual_memory().total / (1024 ** 3)
+import logging
+import sys
+from pathlib import Path
+from typing import Any
 
-    # escolhe o modelo baseado na RAM disponivel no sistema
-    if ram >= 8:
-        model = 'llama3.1'
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-    else: 
-        model = 'gemma2:2b'
-    
-    print(f"[RAM available]: {ram:.2f} GB")
-    print(f"[Model choosed]: {model}")
+logger = logging.getLogger(__name__)
 
-    # verifica se o modelo está baixado no computador
-    locals_model = [m['model'] for m in ollama.list()['models']]
 
-    nome = f"{model}:latest"
+def _extract_model_names(list_response: Any) -> set[str]:
+    """Extrai nomes de modelos de forma compatível com ollama<=0.3 (dict) e >=0.4 (objeto)."""
+    models = list_response.get("models", []) if isinstance(list_response, dict) else getattr(list_response, "models", [])
+    names: set[str] = set()
+    for item in models or []:
+        name = item.get("model") if isinstance(item, dict) else getattr(item, "model", None)
+        if name:
+            names.add(str(name))
+    return names
 
-    if nome not in locals_model and model not in locals_model:
-        print(f"\n[Model Not On System]")
-        print(f"\n[ Downloading {model}:latest\n")
-        
-        ollama.pull(model)
-        print("\n[Downloaded]\n")
 
-    else:
-        print("\n[Model Allready On System]\n")
+def select_model_name(ram_gb: float, threshold_gb: float = 8.0) -> str:
+    """Retorna 'llama3.1' para máquinas com >= threshold_gb de RAM, ou 'gemma2:2b'."""
+    return "llama3.1" if ram_gb >= threshold_gb else "gemma2:2b"
+
+
+def choose_download_model(
+    threshold_gb: float = 8.0,
+    ollama_module: Any | None = None,
+    psutil_module: Any | None = None,
+) -> str:
+    """Inspeciona a RAM do sistema, seleciona o modelo ideal e baixa via Ollama se ausente."""
+    if psutil_module is None:
+        try:
+            import psutil as psutil_module
+        except ImportError as exc:
+            raise ImportError(
+                "Dependência opcional 'psutil' não instalada no .venv. "
+                "Instale com: pip install psutil"
+            ) from exc
+
+    if ollama_module is None:
+        try:
+            import ollama as ollama_module
+        except ImportError as exc:
+            raise ImportError(
+                "Dependência opcional 'ollama' não instalada no .venv. "
+                "Instale com: pip install ollama"
+            ) from exc
+
+    total_ram_gb = psutil_module.virtual_memory().total / (1024 ** 3)
+    model = select_model_name(total_ram_gb, threshold_gb=threshold_gb)
+    logger.info("RAM total: %.2f GB -> modelo selecionado: %s", total_ram_gb, model)
+
+    installed = _extract_model_names(ollama_module.list())
+    if model not in installed and f"{model}:latest" not in installed:
+        logger.info("Modelo '%s' não encontrado localmente; iniciando download via Ollama...", model)
+        ollama_module.pull(model)
 
     return model
-    
-os.system('clear')
 
 
-# pede o modelo
-model = choose_download_model()
+def main() -> None:
+    import asyncio
+    from pipeline.LLM.LlmLocal.llmLocal import OllamaLLM
 
-# aqui adicionamos a personalidade do robô usando o System Prompt
-prompt = 'Qual o ultimo album da ariana grande?' # usar um texto genérico que a STT transcreve
-
-mensagens = [
-    
-    {
-        "role": "system",
-        "content": 'Você é um robô educacional super amigável e feliz. Responda a criança em no máximo 3 frases curtas.'
-    },
-    
-    {
-        'role': 'user',
-        'content': prompt,
-    },
-]
+    logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(message)s")
+    model = choose_download_model()
+    llm = OllamaLLM(model=model)
+    res = asyncio.run(llm.generate("Qual o último álbum da Ariana Grande?"))
+    print(f"[Ollama ({res.model})]: {res.elapsed_seconds:.2f}s")
+    print(f"[Resposta]: {res.text}")
 
 
-start = time.time()
-
-print("[Sending to LLM...]\n")
-
-# Usa a variável 'model' que foi retornada pela nossa função!
-resposta = ollama.chat(model=model, messages=mensagens)
-
-end = time.time()
-
-# tempo de execução do LLM
-print(f"[LLM Processing Time]: {end - start:.2f} seconds")
-
-# .message.content pega o conteúdo da resposta
-print(f"\n[LLM Response]: {resposta['message']['content']}")
+if __name__ == "__main__":
+    main()
