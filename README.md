@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🤖 EmbbebedInterface
+# EmbbebedInterface
 
 **Interface Conversacional por Voz com IA para Robótica Educacional Embarcada (PIBITI / UnB)**
 
@@ -16,7 +16,7 @@
 
 ---
 
-## 📖 Sobre o Projeto
+## Sobre o Projeto
 
 O **EmbbebedInterface** desenvolve o núcleo de comunicação por voz de um robô educacional voltado ao ensino de Ciência, Tecnologia, Engenharia e Matemática (STEM), no âmbito do programa **PIBITI — Universidade de Brasília (UnB)**.
 
@@ -24,7 +24,7 @@ O sistema transforma a fala do estudante em texto (**STT**), consulta informaç�
 
 ---
 
-## 🧠 Arquitetura do Pipeline (Ponta a Ponta)
+## Arquitetura do Pipeline (Ponta a Ponta)
 
 Todo o processamento ocorre de forma assíncrona e em memória RAM (sem gravações temporárias obrigatórias em disco), através do motor unificado `VoiceOrchestrator.process_audio_bytes()`:
 
@@ -52,7 +52,7 @@ flowchart LR
 
 ---
 
-## 📁 Estrutura do Repositório
+## Estrutura do Repositório
 
 ```text
 EmbbebedInterface/
@@ -88,7 +88,7 @@ EmbbebedInterface/
 
 ---
 
-## 🚀 Instalação e Configuração
+## Instalação e Configuração
 
 ### 1. Pré-requisitos
 
@@ -126,7 +126,7 @@ cp .env.example .env
 
 ---
 
-## 🎙️ Como Executar
+## Como Executar
 
 ```bash
 # Modo direto (sem busca na internet — resposta mais rápida)
@@ -162,7 +162,7 @@ cp .env.example .env
 
 ---
 
-## ✅ Testes Automatizados
+## Testes Automatizados
 
 A suíte em `tests/test_pipeline.py` executa **15 testes** em menos de `0,05 s`, totalmente em memória e sem depender de internet ou chaves de API:
 
@@ -180,7 +180,7 @@ Os testes cobrem:
 
 ---
 
-## 📊 Desempenho e Roadmap
+## Desempenho e Roadmap
 
 ### Referência de Latência (Bancada — Apple Silicon CPU)
 
@@ -203,9 +203,9 @@ Os testes cobrem:
 
 ---
 
-## 🎓 Créditos e Licença
+## Créditos e Licença
 
-- **Autor:** Arthur Santos Almeida — Engenharia / Universidade de Brasília (UnB)
+- **Autor:** Arthur Santos Almeida —  Universidade de Brasília (UnB)
 - **Orientação:** Prof.ª Dr.ª Carla Maria Chagas e Cavalcante Koike
-- **Programa:** PIBITI / UnB
-- **Licença:** distribuído sob a [Licença MIT](LICENSE).
+- **Programa:** PIBITI - UnB
+- 
